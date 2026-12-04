@@ -113,7 +113,16 @@ export function getSupportedClients({ home = os.homedir(), env = process.env, se
       name: 'Antigravity CLI (agy)',
       configPath: path.join(home, '.gemini/antigravity-cli/mcp'),
       detected: () => fs.existsSync(path.join(home, '.gemini/antigravity-cli')) || hasBinary('agy'),
-      configured: () => fs.existsSync(path.join(home, '.gemini/antigravity-cli/mcp/glint')),
+      configured: () => {
+        if (fs.existsSync(path.join(home, '.gemini/antigravity-cli/mcp/glint'))) return true;
+        if (hasBinary('agy')) {
+          try {
+            const out = execFileSync('agy', ['mcp', 'list'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env });
+            return /^\s*glint\b/m.test(out);
+          } catch {}
+        }
+        return false;
+      },
       apply: () => {
         if (hasBinary('agy')) {
           try { execFileSync('agy', ['mcp', 'remove', 'brave_debugger'], { stdio: 'ignore', env }); } catch {}
