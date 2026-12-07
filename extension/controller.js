@@ -109,8 +109,11 @@ export function createController({
         try { await command(target, method, params); }
         catch (error) { errors.push({ tab_id: tabId, method, message: sanitize(error.message) }); }
       }
-      await setActivityOverlay(api.debugger, tabId, { active: false, glowEnabled: false, fadeAfterMs: 0 }).catch(() => {});
+      if (!tabLifecycle.finishSession) {
+        await setActivityOverlay(api.debugger, tabId, { active: false, mode: 'done', glowEnabled: false, fadeAfterMs: 0 }).catch(() => {});
+      }
     }
+    await tabLifecycle.finishSession?.().catch(() => {});
     rules.clear(); changedTabs.clear(); deviceMetrics.clear();
     lastCleanup = { restored: errors.length === 0, errors };
     return lastCleanup;
@@ -165,6 +168,7 @@ export function createController({
           const label = `${overlayInfo.groupTitle || 'AI'} · ${actionText}`;
           await setActivityOverlay(api.debugger, overlayTabId, {
             active: true,
+            mode: 'active',
             label,
             colorHex: overlayInfo.colorHex,
             glowEnabled: overlayInfo.glowEnabled !== false,
@@ -178,13 +182,26 @@ export function createController({
       } finally {
         activeByTab.delete(queueKey);
         if (overlayTabId && overlayInfo) {
-          setActivityOverlay(api.debugger, overlayTabId, {
-            active: false,
-            label: `${overlayInfo.groupTitle || 'AI'} · concluído`,
-            colorHex: overlayInfo.colorHex,
-            glowEnabled: overlayInfo.glowEnabled !== false,
-            fadeAfterMs: 1400,
-          }).catch(() => {});
+          const latestInfo = await getTabOverlay(overlayTabId).catch(() => overlayInfo);
+          if (latestInfo?.holdSession) {
+            setActivityOverlay(api.debugger, overlayTabId, {
+              active: false,
+              mode: 'standby',
+              label: `${latestInfo.groupTitle || 'AI'} · em sessão`,
+              colorHex: latestInfo.colorHex,
+              glowEnabled: latestInfo.glowEnabled !== false,
+              fadeAfterMs: 0,
+            }).catch(() => {});
+          } else {
+            setActivityOverlay(api.debugger, overlayTabId, {
+              active: false,
+              mode: 'done',
+              label: `${latestInfo?.groupTitle || overlayInfo.groupTitle || 'AI'} · concluído`,
+              colorHex: latestInfo?.colorHex || overlayInfo.colorHex,
+              glowEnabled: (latestInfo?.glowEnabled ?? overlayInfo.glowEnabled) !== false,
+              fadeAfterMs: 1400,
+            }).catch(() => {});
+          }
         }
         if (params.tab_id) for (const target of allTargets(params.tab_id)) await command(target, 'Runtime.releaseObjectGroup', { objectGroup: 'ai' }).catch(() => {});
       }

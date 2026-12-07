@@ -9,11 +9,12 @@ function hexToRgb(hex) {
   return `${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}`;
 }
 
-export async function setActivityOverlay(debuggerApi, tabId, { active = true, label = 'IA ativa', colorHex = '#3b82f6', glowEnabled = true, fadeAfterMs = 1500 } = {}) {
+export async function setActivityOverlay(debuggerApi, tabId, { active = true, mode = null, label = 'IA ativa', colorHex = '#3b82f6', glowEnabled = true, fadeAfterMs = 1500 } = {}) {
   try {
     const rgb = hexToRgb(colorHex);
+    const effectiveMode = mode || (active ? 'active' : 'done');
     const response = await debuggerApi.sendCommand({ tabId }, 'Runtime.evaluate', {
-      expression: `(${function (active, label, colorHex, rgb, glowEnabled, fadeAfterMs) {
+      expression: `(${function (effectiveMode, label, colorHex, rgb, glowEnabled, fadeAfterMs) {
         const attr = 'data-glint-glow';
         const styleId = 'glint-glow-style';
         let overlay = document.querySelector('[' + attr + ']');
@@ -31,6 +32,14 @@ export async function setActivityOverlay(debuggerApi, tabId, { active = true, la
               }
               50% {
                 box-shadow: inset 0 0 38px 8px rgba(var(--bd-rgb), 0.56), inset 0 0 5px 2px rgba(var(--bd-rgb), 0.96);
+              }
+            }
+            @keyframes glintEdgeStandby {
+              0%, 100% {
+                box-shadow: inset 0 0 18px 3px rgba(var(--bd-rgb), 0.22), inset 0 0 2px 1px rgba(var(--bd-rgb), 0.58);
+              }
+              50% {
+                box-shadow: inset 0 0 24px 4px rgba(var(--bd-rgb), 0.30), inset 0 0 3px 1px rgba(var(--bd-rgb), 0.72);
               }
             }
             @keyframes glintDotBlink {
@@ -102,15 +111,28 @@ export async function setActivityOverlay(debuggerApi, tabId, { active = true, la
         if (text && label) text.textContent = label;
 
         clearTimeout(window.__aiGlowFadeTimer);
-        if (active) {
+        if (effectiveMode === 'active') {
+          overlay.style.animation = 'glintEdgePulse 2.2s ease-in-out infinite';
+          if (dot) { dot.style.animation = 'glintDotBlink 1.3s ease-in-out infinite'; dot.style.opacity = '1'; }
+          overlay.style.opacity = '1';
+        } else if (effectiveMode === 'standby') {
+          overlay.style.animation = 'glintEdgeStandby 3.6s ease-in-out infinite';
+          if (dot) { dot.style.animation = 'none'; dot.style.opacity = '0.85'; }
           overlay.style.opacity = '1';
         } else {
-          window.__aiGlowFadeTimer = setTimeout(() => {
+          overlay.style.animation = 'glintEdgeStandby 3.6s ease-in-out infinite';
+          if (dot) { dot.style.animation = 'none'; dot.style.opacity = '0.9'; }
+          if ((Number(fadeAfterMs) || 0) <= 0) {
             overlay.style.opacity = '0';
-          }, Math.max(0, fadeAfterMs));
+          } else {
+            overlay.style.opacity = '1';
+            window.__aiGlowFadeTimer = setTimeout(() => {
+              overlay.style.opacity = '0';
+            }, Math.max(0, fadeAfterMs));
+          }
         }
         return true;
-      }.toString()})(${Boolean(active)},${JSON.stringify(label)},${JSON.stringify(colorHex)},${JSON.stringify(rgb)},${Boolean(glowEnabled)},${Number(fadeAfterMs) || 0})`,
+      }.toString()})(${JSON.stringify(effectiveMode)},${JSON.stringify(label)},${JSON.stringify(colorHex)},${JSON.stringify(rgb)},${Boolean(glowEnabled)},${Number(fadeAfterMs) || 0})`,
       returnByValue: true,
     });
     return response.result?.value === true;

@@ -100,3 +100,41 @@ test('controller routes tab lifecycle actions and network_idle', async () => {
   const idle = await controller.dispatch('assert', { tab_id: 10, condition: 'network_idle', idle_ms: 100 });
   assert.equal(idle.passed, true);
 });
+
+test('controller keeps standby session overlay between actions until session finishes or keep_open releases it', async () => {
+  const api = createFakeApi();
+  const evalExprs = [];
+  api.debugger.sendCommand = async (_target, method, params) => {
+    if (method === 'Runtime.evaluate') {
+      evalExprs.push(params.expression || '');
+      return { result: { value: true } };
+    }
+    return {};
+  };
+
+  let hold = true;
+  const controller = createController({
+    api,
+    requireTab: async (tabId) => ({ id: tabId, windowId: 1, url: 'https://example.test', mcpOwned: true }),
+    ensureDebugger: async () => {},
+    adopt: async () => {},
+    getTabOverlay: async () => ({ groupTitle: 'SISPUB-534', colorHex: '#3b82f6', glowEnabled: true, holdSession: hold }),
+    tabLifecycle: {
+      setKeepOpen: async (tabId, keep) => { hold = !keep; return { tab_id: tabId, keep_open: keep }; },
+      finishSession: async () => { hold = false; },
+    },
+    diagnostics: async () => ({ entries: [], requests: [] }),
+  });
+
+  await controller.queue('snapshot', { tab_id: 10 }, async () => ({ ok: true }));
+  assert.equal(evalExprs.length, 2);
+  assert.match(evalExprs[0], /"active"/);
+  assert.match(evalExprs[1], /"standby"/);
+  assert.match(evalExprs[1], /em sessão/);
+
+  await controller.queue('tab', { action: 'keep_open', tab_id: 10, keep_open: true }, (check) =>
+    controller.dispatch('tab', { action: 'keep_open', tab_id: 10, keep_open: true }, check, { client_id: 'c1' }),
+  );
+  assert.match(evalExprs[3], /"done"/);
+  assert.match(evalExprs[3], /concluído/);
+});
