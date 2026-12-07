@@ -55,4 +55,17 @@ test('setActivityOverlay injects border glow and group badge cleanly', async () 
   assert.match(calls[0].params.expression, /data-glint-glow/);
   assert.match(calls[0].params.expression, /glintEdgePulse/);
   assert.match(calls[0].params.expression, /SISPUB-785/);
+
+  const standbyShown = await setActivityOverlay(debuggerApi, 7, {
+    active: false,
+    mode: 'standby',
+    label: 'SISPUB-785 · em sessão',
+    colorHex: '#a855f7',
+    glowEnabled: true,
+    fadeAfterMs: 0,
+  });
+  assert.equal(standbyShown, true);
+  assert.match(calls[1].params.expression, /glintEdgeStandby/);
+  assert.match(calls[1].params.expression, /"standby"/);
+  assert.match(calls[1].params.expression, /em sessão/);
 });

@@ -5,6 +5,7 @@ import {
   groupColorForTitle,
 } from './grouping.js';
 import { createController, failure } from './controller.js';
+import { setActivityOverlay } from './pointer.js';
 
 const BRIDGE_URL = 'ws://127.0.0.1:47651/bridge';
 const OWNED_TABS_KEY = 'braveDebuggerOwnedTabIds';
@@ -363,11 +364,13 @@ async function getTabOverlay(tabId) {
   const meta = reg.get(tabId);
   const groupTitle = meta?.groupTitle || DEFAULT_GROUP_TITLE;
   const groupColor = meta?.groupColor || groupColorForTitle(groupTitle);
+  const holdSession = Boolean(meta && meta.ownerClientId && !meta.sessionDone);
   return {
     groupTitle,
     groupColor,
     colorHex: GROUP_COLOR_HEX[groupColor] || '#3b82f6',
     glowEnabled: await activityGlowEnabled(),
+    holdSession,
   };
 }
 
@@ -474,6 +477,7 @@ async function openTab(params, clientId = null) {
         groupTitle,
         groupColor,
         keepOpen: keepOpen || Boolean(reg.get(candidate.id)?.keepOpen),
+        sessionDone: false,
         createdAt: reg.get(candidate.id)?.createdAt || Date.now(),
       });
       await saveTabRegistry();
@@ -511,6 +515,7 @@ async function openTab(params, clientId = null) {
       groupTitle,
       groupColor,
       keepOpen,
+      sessionDone: false,
       createdAt: Date.now(),
     });
     await saveTabRegistry();
@@ -558,16 +563,57 @@ async function closeMineTabs(clientId) {
 }
 
 async function handleClientDisconnected(clientId) {
-  if (!clientId || !(await autoCloseEnabled())) return { closed: 0, skipped: true };
+  if (!clientId) return { closed: 0, skipped: true };
   const reg = await loadTabRegistry();
+  const shouldAutoClose = await autoCloseEnabled();
   const toClose = [];
+  const toRelease = [];
   for (const [tabId, meta] of reg.entries()) {
-    if (meta.ownerClientId === clientId && !meta.keepOpen) toClose.push(tabId);
+    if (meta.ownerClientId !== clientId) continue;
+    if (shouldAutoClose && !meta.keepOpen) {
+      toClose.push(tabId);
+    } else {
+      meta.sessionDone = true;
+      toRelease.push(tabId);
+    }
   }
   if (toClose.length) await chrome.tabs.remove(toClose).catch(() => {});
   for (const id of toClose) reg.delete(id);
+  for (const tabId of toRelease) {
+    if (!attachedTabIds.has(tabId)) continue;
+    const overlay = await getTabOverlay(tabId);
+    await setActivityOverlay(chrome.debugger, tabId, {
+      active: false,
+      mode: 'done',
+      label: `${overlay.groupTitle || 'AI'} · concluído`,
+      colorHex: overlay.colorHex,
+      glowEnabled: overlay.glowEnabled !== false,
+      fadeAfterMs: 1400,
+    }).catch(() => {});
+  }
   await saveTabRegistry();
   return { closed: toClose.length, closed_tab_ids: toClose };
+}
+
+async function finishSessionTabs() {
+  const reg = await loadTabRegistry();
+  let changed = false;
+  for (const [tabId, meta] of reg.entries()) {
+    if (meta.sessionDone) continue;
+    meta.sessionDone = true;
+    changed = true;
+    if (!attachedTabIds.has(tabId)) continue;
+    const overlay = await getTabOverlay(tabId);
+    await setActivityOverlay(chrome.debugger, tabId, {
+      active: false,
+      mode: 'done',
+      label: `${overlay.groupTitle || 'AI'} · concluído`,
+      colorHex: overlay.colorHex,
+      glowEnabled: overlay.glowEnabled !== false,
+      fadeAfterMs: 1400,
+    }).catch(() => {});
+  }
+  if (changed) await saveTabRegistry();
 }
 
 async function setKeepOpen(tabId, keepOpen) {
@@ -575,6 +621,7 @@ async function setKeepOpen(tabId, keepOpen) {
   const meta = reg.get(tabId);
   if (!meta) throw failure('TAB_NOT_OWNED', 'Tab is not owned by MCP.');
   meta.keepOpen = Boolean(keepOpen);
+  if (meta.keepOpen) meta.sessionDone = true;
   await saveTabRegistry();
   return { tab_id: tabId, keep_open: meta.keepOpen };
 }
@@ -618,6 +665,7 @@ async function adoptTab(tabId, clientId = null, group = null) {
     groupTitle,
     groupColor,
     keepOpen: true,
+    sessionDone: false,
     createdAt: Date.now(),
   });
   await saveTabRegistry();
@@ -634,6 +682,7 @@ const controller = createController({
     closeGroup: closeGroupTabs,
     closeMine: closeMineTabs,
     setKeepOpen,
+    finishSession: finishSessionTabs,
   },
   diagnostics: (method, params) => method === 'network' ? networkForTab(params) : consoleForTab(params),
   sanitize: redactText,
@@ -650,6 +699,7 @@ chrome.tabs.onCreated.addListener(async (tab) => {
     groupTitle: parentMeta.groupTitle,
     groupColor: parentMeta.groupColor,
     keepOpen: parentMeta.keepOpen,
+    sessionDone: Boolean(parentMeta.sessionDone),
     createdAt: Date.now(),
   });
   await saveTabRegistry();
@@ -660,6 +710,22 @@ chrome.tabs.onCreated.addListener(async (tab) => {
     storageKey: groupStorageKey(parentMeta.groupTitle),
     title: parentMeta.groupTitle,
     color: parentMeta.groupColor,
+  }).catch(() => {});
+});
+
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+  if (changeInfo.status !== 'complete' || !attachedTabIds.has(tabId)) return;
+  const activeTasks = controller.status().active_tasks || [];
+  if (activeTasks.some((task) => task.tab_id === tabId)) return;
+  const overlay = await getTabOverlay(tabId).catch(() => null);
+  if (!overlay?.holdSession || overlay.glowEnabled === false) return;
+  await setActivityOverlay(chrome.debugger, tabId, {
+    active: false,
+    mode: 'standby',
+    label: `${overlay.groupTitle || 'AI'} · em sessão`,
+    colorHex: overlay.colorHex,
+    glowEnabled: true,
+    fadeAfterMs: 0,
   }).catch(() => {});
 });
 
